@@ -10,15 +10,17 @@ const { performance } = require('node:perf_hooks');
 const warmups = 5;
 const samples = 24;
 
-function callbackAdapter(compare) {
+function callbackAdapter(compare, defaults = {}) {
   const adapter = (reference, current, options, done) => {
-    compare(reference, current, options).then(
+    compare(reference, current, { ...defaults, ...options }).then(
       (result) => done(null, result.equal),
       done
     );
   };
   adapter.createDiff = (options, done) => {
-    compare.createDiff(options).then(() => done(null), done);
+    compare
+      .createDiff({ ...defaults, ...options })
+      .then(() => done(null), done);
   };
   return adapter;
 }
@@ -34,17 +36,19 @@ async function main() {
   const requireSibling = createRequire(candidateEntry);
   const proxyquire = requireSibling('proxyquire').noCallThru();
   const { PNG } = requireSibling('pngjs');
-  const candidate = callbackAdapter(require(candidateEntry));
-  const factories = [
-    require(differ),
-    proxyquire(differ, { 'looks-same': candidate }),
-  ];
+  const candidate = require(candidateEntry);
+  const baseline = require(differ);
+  const implementations = [
+    callbackAdapter(candidate),
+    callbackAdapter(candidate, { ignoreCaret: false }),
+  ].map((adapter) => proxyquire(differ, { 'looks-same': adapter }));
   const dir = await mkdtemp(join(os.tmpdir(), 'loki-differ-bench-'));
   try {
     const rows = [];
-    for (const [scenario, image, config, tolerance] of [
+    for (const [scenario, image, config, tolerance, compatibility = false] of [
       ['identical PNG', reference, {}, 0],
       ['changed PNG, Loki defaults', current, {}, 0],
+      ['changed PNG, preserve caret handling', current, {}, 0, true],
       [
         'changed PNG, custom tolerance',
         current,
@@ -53,7 +57,10 @@ async function main() {
       ],
     ]) {
       const files = [join(dir, 'baseline.png'), join(dir, 'candidate.png')];
-      const differers = factories.map((create) => create(config));
+      const differers = [
+        baseline(config),
+        implementations[Number(compatibility)](config),
+      ];
       const compare = (index) =>
         differers[index](reference, image, files[index], tolerance);
       const results = await Promise.all([compare(0), compare(1)]);
